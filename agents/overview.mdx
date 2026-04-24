@@ -1,0 +1,104 @@
+---
+title: "How agents work in the Index orchestration runtime"
+description: "Each agent pairs a model and constitution with conversation history and token tracking. The orchestrator routes messages and executes tool calls."
+---
+
+Every agent in Index is an instance of the `Agent` class. It holds three things: its unique string `id`, a `Constitution` struct that encodes its model, personality, and behavioral rules, and a `history_` vector of conversation messages. The orchestrator manages a pool of these agents, routes incoming messages to the right one, runs the agentic dispatch loop (executing tool commands like `/fetch`, `/exec`, and `/agent`), and tracks tokens across every turn.
+
+## Agent structure
+
+The `Agent` class is defined in `include/agent.h`. Each agent carries:
+
+```cpp
+// include/agent.h
+struct AgentStats {
+    int total_input_tokens  = 0;
+    int total_output_tokens = 0;
+    int total_requests      = 0;
+    std::chrono::steady_clock::time_point created;
+};
+
+class Agent {
+public:
+    Agent(const std::string& id, Constitution config, ApiClient& client);
+
+    ApiResponse send(const std::string& user_message);
+    ApiResponse stream(const std::string& user_message, StreamCallback cb);
+    void reset_history();
+    void set_history(std::vector<Message> h);
+    void trim_history(int keep_last_n = 10);
+    std::string compact();
+
+    const std::string&    id()              const;
+    const Constitution&   config()          const;
+    const AgentStats&     stats()           const;
+    const std::vector<Message>& history()   const;
+    const std::string&    context_summary() const;
+};
+```
+
+- **`id`** — the agent's identifier (e.g. `research`, `devops`). Used in `/agent <id>` calls and `/use <id>` to switch the active agent.
+- **`config` (Constitution)** — the full behavioral definition: model, brevity, temperature, goal, rules, and capabilities. See [Constitution format](/agents/constitution).
+- **`history_`** — the live conversation history passed to the API on every turn. Grows with each exchange; trimmed or compacted when it gets large.
+- **`stats_`** — cumulative `total_input_tokens`, `total_output_tokens`, and `total_requests` since the agent was loaded. Displayed by `/status` and `/tokens`.
+
+## How orchestration works
+
+The `Orchestrator` (defined in `include/orchestrator.h`) owns all agents plus a special `index_master_` agent that acts as the default router. When you type a message, `send_streaming()` calls `send_internal()`, which runs the dispatch loop:
+
+1. The message goes to the current agent's model via the API client.
+2. The response is streamed back. If it contains tool commands (`/fetch`, `/exec`, `/agent`, `/write`, `/mem`, `/advise`), each command is executed in order.
+3. Tool results are injected back into the conversation as the next user turn, and the model responds again — up to **6 re-entry turns** per message.
+4. The final response is returned to the REPL.
+
+The `index` master agent has a routing constitution that reads the available agents block prepended to every query. It delegates tasks with `/agent <id> <message>`, receives the sub-agent's response as a tool result, and synthesizes the final answer.
+
+## Depth-limited delegation
+
+Delegation is capped at **depth 2**. The depth counter lives in `send_internal()`:
+
+```cpp
+// include/orchestrator.h (private)
+ApiResponse send_internal(const std::string& agent_id,
+                          const std::string& message,
+                          int depth = 0,
+                          std::map<std::string, std::string>* shared_cache = nullptr,
+                          const std::string& original_query = "");
+```
+
+The chain can only be: `index` (depth 0) → specialist agent (depth 1) → sub-agent (depth 2). At depth 2, any `/agent` command in the response is refused. This prevents runaway delegation loops and keeps latency predictable.
+
+## Per-agent stats
+
+Every completed API call updates `AgentStats` on the agent that made it. The cost callback (`CostCallback`) fires after every turn at any depth — including sub-agent turns — so the per-agent ledger is accurate even when `index` delegates to `research` which delegates further.
+
+Use `/status` to see a summary for all loaded agents, or `/tokens` for a full cost breakdown with model pricing applied per agent.
+
+## Context compaction
+
+When an agent's conversation history grows large, you can compact it with the `compact()` method, or trigger it via `/compact` in the REPL. Compaction makes a summarization call to the agent's own model, replaces the full `history_` with a single summary message, and stores the summary text in `context_summary_`. A `CompactCallback` fires so the TUI can display a notification.
+
+You can also trim history non-destructively with `trim_history(keep_last_n)`, which discards the oldest messages while keeping the most recent `n` turns.
+
+## Session persistence
+
+Index automatically saves and restores conversation histories between runs. Sessions are keyed by the current working directory — starting Index in different project directories gives you separate, isolated session histories. Only histories are persisted; agent configurations come from their `.json` files on disk and are not duplicated in the session file. This keeps sessions small and avoids config drift when you edit a constitution between runs.
+
+Use `/reset [id]` to clear the current session's history for a given agent, or `/compact [id]` to summarize and compress it.
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Constitution format" icon="file-code" href="/agents/constitution">
+    Every field in the constitution JSON — name, role, brevity, model, rules, capabilities, and more.
+  </Card>
+  <Card title="Built-in agents" icon="robot" href="/agents/built-in-agents">
+    The agents created by `index --init` plus all agents in the example agents directory.
+  </Card>
+  <Card title="Advisor model" icon="brain" href="/agents/advisor-model">
+    Pair a cheap executor with a smarter advisor model for hard judgment calls.
+  </Card>
+  <Card title="Commands: agent management" icon="terminal" href="/commands/agent-management">
+    `/agents`, `/status`, `/tokens`, `/create`, `/remove`, `/reset`, and `/model`.
+  </Card>
+</CardGroup>

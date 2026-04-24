@@ -1,0 +1,208 @@
+---
+title: "Constitution format: defining agent identity and behavior"
+description: "A constitution is a JSON file that defines every aspect of an agent — its model, personality, brevity level, rules, and tool capabilities. One file per agent."
+---
+
+Every agent in Index is defined by a JSON constitution file stored in `~/.index/agents/`. When Index starts, it reads all `.json` files from that directory and constructs an `Agent` from each one. The `Constitution` struct in `include/constitution.h` maps directly to these fields — nothing is inferred or generated at runtime beyond what you write in the file.
+
+## Complete example
+
+This is the `reviewer` agent constitution from the built-in examples:
+
+```json reviewer.json
+{
+  "name": "reviewer",
+  "role": "code-reviewer",
+  "personality": "Senior engineer. Finds fault efficiently. Praises only what deserves it.",
+  "brevity": "ultra",
+  "max_tokens": 512,
+  "temperature": 0.2,
+  "model": "claude-sonnet-4-6",
+  "goal": "Inspect code. Identify defects. Prescribe remedies.",
+  "rules": [
+    "Defects first, style second.",
+    "Prescribe the concrete fix, never vague counsel.",
+    "If the code is sound, say so in one sentence and move on.",
+    "Never say 'consider' or 'you might want to'. Issue the directive.",
+    "Read the code with /exec before judging it. Inspect the actual files, not assumptions.",
+    "Classify severity: critical (breaks correctness), major (performance/security), minor (style/readability)."
+  ],
+  "capabilities": ["/exec", "/write"]
+}
+```
+
+## Fields
+
+<ParamField body="name" type="string" required>
+  Display name for the agent. Shown in `/agents` output and in the TUI header. Should match the file name (e.g. `reviewer` → `reviewer.json`) but this is not enforced.
+</ParamField>
+
+<ParamField body="role" type="string" required>
+  A short role identifier like `"code-reviewer"` or `"infrastructure-engineer"`. This value is injected into the system prompt as `ROLE: <value>`. The master `index` agent reads role strings to decide which specialist to delegate to.
+</ParamField>
+
+<ParamField body="personality" type="string">
+  A free-form personality description injected into the system prompt as `PERSONALITY: <value>`. Use this to shape the agent's tone, disposition, and habits — for example, `"Ops veteran who has seen every manner of outage. Paranoid about uptime."`. Leave empty to use only the base mode prompt.
+</ParamField>
+
+<ParamField body="brevity" type="string" default="full">
+  Controls the compression level of the base system prompt. Accepted values: `"lite"`, `"full"`, `"ultra"`. Has no effect when `mode` is `"writer"` or `"planner"` — those modes use their own base prompts. See the [brevity levels](#brevity-levels) table below.
+</ParamField>
+
+<ParamField body="max_tokens" type="integer" default="1024">
+  Maximum tokens in a single model response. Passed directly to the API. Increase this for agents that produce long outputs like code files or reports; decrease it for agents that should reply tersely (e.g. a reviewer at `512`).
+</ParamField>
+
+<ParamField body="temperature" type="number" default="0.3">
+  Sampling temperature passed to the model API. Low values (`0.1`–`0.3`) produce deterministic, focused outputs suitable for code review, devops, and planning. Higher values (`0.5`–`0.7`) allow more variation for research and writing tasks.
+</ParamField>
+
+<ParamField body="model" type="string" default="claude-sonnet-4-6">
+  The model identifier for this agent. Routed by prefix:
+  - Any bare model ID (e.g. `claude-sonnet-4-6`) routes to Anthropic.
+  - `ollama/<model>` (e.g. `ollama/qwen2.5-coder:14b`) routes to the local Ollama server.
+
+  See [Model providers](/configuration/model-providers) for the full routing table.
+</ParamField>
+
+<ParamField body="mode" type="string">
+  Selects the base system prompt for this agent. When unset, the standard Index voice is used (compressed, declarative, shaped by `brevity`). See the [agent modes](#agent-modes) table below.
+</ParamField>
+
+<ParamField body="advisor_model" type="string">
+  Optional. When set, the executor agent gains access to the `/advise <question>` command, which makes a one-shot call to this model for hard judgment calls. Example: `"claude-opus-4-7"`. The advisor model must be at least as capable as the executor. See [Advisor model](/agents/advisor-model).
+</ParamField>
+
+<ParamField body="goal" type="string">
+  A concise statement of what this agent is trying to accomplish. Injected into the system prompt as `GOAL: <value>`. The master `index` agent also reads goals from the available agents block to decide routing. Be specific — `"Inspect code. Identify defects. Prescribe remedies."` is more useful than `"Help with code"`.
+</ParamField>
+
+<ParamField body="rules" type="string[]">
+  An ordered list of explicit behavioral constraints injected into the system prompt under a `RULES:` heading. Each string becomes a bullet. Rules are applied on every turn — use them to enforce specific reasoning steps, output formats, or tool usage patterns. The `reviewer` example uses rules to enforce severity classification and direct prescriptions.
+</ParamField>
+
+<ParamField body="capabilities" type="string[]">
+  A list of tool commands this agent is designed to use, such as `["/fetch", "/mem", "/agent"]` or `["/exec", "/write"]`. This list is shown in the master agent's roster so `index` can route tasks based on what each specialist can actually do, rather than inferring from the goal text alone.
+</ParamField>
+
+## Brevity levels
+
+Brevity controls how the base Index voice prompt instructs the model to compress its output. It has no effect on `writer` or `planner` mode agents.
+
+| Level | Style |
+|-------|-------|
+| `lite` | Full grammatical structure. Drops filler and hedging. Professional prose, no fluff. |
+| `full` | Drops articles where clarity survives. Fragments permitted. Short, declarative. A field report. |
+| `ultra` | Maximum compression. Abbreviations freely used (`DB`/`auth`/`fn`/`impl`). Arrows for causality (`X -> Y`). Strip conjunctions. One word when one word suffices. |
+
+The underlying prompt text for each level comes from `src/constitution.cpp`:
+
+```cpp
+case Brevity::Lite:
+    base += "MODE: LITE\n"
+            "Maintain full grammatical structure. Drop filler and hedging. "
+            "Professional prose, no fluff.\n";
+    break;
+case Brevity::Full:
+    base += "MODE: FULL\n"
+            "Drop articles where clarity survives. Fragments permitted. "
+            "Short, declarative. A field report.\n";
+    break;
+case Brevity::Ultra:
+    base += "MODE: ULTRA\n"
+            "Maximum compression. Abbreviate freely (DB/auth/config/req/res/fn/impl). "
+            "Arrows for causality (X -> Y). Strip conjunctions. "
+            "One word when one word suffices.\n";
+    break;
+```
+
+## Agent modes
+
+The `mode` field selects the base system prompt layer. Each mode is a full prompt replacement — the brevity setting is ignored when `mode` is `"writer"` or `"planner"`.
+
+| Mode | Description |
+|------|-------------|
+| _(unset)_ | Standard Index voice — compressed, declarative, shaped by the `brevity` setting. Used for most specialist agents. |
+| `"writer"` | Full prose mode — complete sentences, no compression. Enables format guidance for README, essays, technical writing, and creative content. Always uses `/write` to produce files. |
+| `"planner"` | Decomposition mode — structured plan output, always writes to a file. Enforces a specific plan format with phases, dependencies, agent assignments, and acceptance criteria. |
+
+<Note>
+  Index uses a fourth prompt profile — `weak_executor` — automatically when `model` starts with `ollama/`. Local models follow the tool vocabulary more reliably when given concrete command examples rather than abstract guidance. You do not configure this directly; it activates based on the model prefix.
+</Note>
+
+## Constitution struct
+
+The full type definition from `include/constitution.h`:
+
+```cpp
+// include/constitution.h
+enum class Brevity { Lite, Full, Ultra };
+
+struct Constitution {
+    // Core identity
+    std::string name;
+    std::string role;
+    std::string personality;
+
+    // Behavioral rules
+    Brevity     brevity      = Brevity::Full;
+    int         max_tokens   = 1024;
+    double      temperature  = 0.3;
+    std::string model        = "claude-sonnet-4-latest";
+    std::string mode;
+    std::string advisor_model;  // "" = disabled (e.g. "claude-opus-4-7")
+
+    // System prompt pieces
+    std::string goal;
+    std::vector<std::string> rules;
+
+    // Routing signal
+    std::vector<std::string> capabilities;
+
+    // Computed
+    std::string build_system_prompt() const;
+
+    // Serialization
+    std::string to_json() const;
+    static Constitution from_json(const std::string& json_str);
+    static Constitution from_file(const std::string& path);
+    void save(const std::string& path) const;
+};
+```
+
+## Creating a new agent
+
+Save a JSON file to `~/.index/agents/<id>.json`, then run `/create <id>` in the TUI (or restart Index) to load it. You can also use `/create <id>` to generate a file with default values and edit it from there.
+
+```json my-agent.json
+{
+  "name": "my-agent",
+  "role": "my-role",
+  "personality": "Describe the agent's working style and disposition.",
+  "brevity": "full",
+  "max_tokens": 1024,
+  "temperature": 0.3,
+  "model": "claude-sonnet-4-6",
+  "goal": "What this agent is trying to accomplish.",
+  "rules": [
+    "Rule one.",
+    "Rule two."
+  ],
+  "capabilities": ["/exec", "/write"]
+}
+```
+
+<Tip>
+  Keep `rules` short and imperative. Rules are injected as bullet points on every turn — long or vague rules dilute signal. Write them as directives: `"Before running a command, state what you expect it to output."` not `"You should think about what the command will do."`.
+</Tip>
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Built-in agents" icon="robot" href="/agents/built-in-agents">
+    See real constitution examples for every agent created by `index --init`.
+  </Card>
+  <Card title="Advisor model" icon="brain" href="/agents/advisor-model">
+    Configure `advisor_model` to give an executor access to smarter reasoning on demand.
+  </Card>
+</CardGroup>

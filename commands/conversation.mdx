@@ -1,0 +1,112 @@
+---
+title: "Conversation commands: send, ask, use, and switch agents"
+description: "Use plain text to talk to the current agent, /send to target a specific one, /ask for the master orchestrator, and /use to switch your default agent."
+---
+
+Index treats your terminal input as a conversation directed at a current agent. Plain text you type is forwarded to whichever agent is active; the slash commands below let you redirect that conversation — send to a specific agent without switching your default, ask the built-in master orchestrator directly, or change which agent receives your next messages.
+
+## Quick reference
+
+| Command | Description |
+|---------|-------------|
+| `<text>` | Send to the current agent |
+| `/send <agent> <msg>` | Send to a specific agent without switching |
+| `/ask <query>` | Send directly to `index` (master orchestrator) |
+| `/use <agent>` | Switch the current agent |
+
+---
+
+## Plain text — send to current agent
+
+**Syntax**
+
+```bash
+<text>
+```
+
+Anything you type that does not begin with `/` is sent as a message to the currently-active agent. The agent processes it and its response streams back into the TUI. While an agent is working, Index queues any additional input so you can keep typing without waiting.
+
+**Example**
+
+```bash
+Summarize the last 10 git commits in bullet points.
+```
+
+---
+
+## `/send` — send to a specific agent
+
+**Syntax**
+
+```bash
+/send <agent-id> <message>
+```
+
+Sends `<message>` to the named agent without changing your current agent. Useful when you want a one-off response from a specialist without disrupting your active conversation.
+
+**Example**
+
+```bash
+/send reviewer "Review the changes in src/api_client.cpp for error-handling gaps."
+```
+
+<Note>
+`<agent-id>` must match the `name` field in one of the loaded agent constitutions. Run `/agents` to see available IDs.
+</Note>
+
+---
+
+## `/ask` — query the master orchestrator
+
+**Syntax**
+
+```bash
+/ask <query>
+```
+
+Sends `<query>` directly to the `index` master agent, regardless of which agent is currently active. The master agent has visibility into system state and can route, delegate, or synthesize across the full agent fleet.
+
+**Example**
+
+```bash
+/ask What agents are loaded and what are their models?
+```
+
+<Tip>
+Use `/ask` when you want high-level orchestration or a task that may require the master to delegate to multiple specialists. For targeted work, use `/send` or `/use` to talk to a specialist directly.
+</Tip>
+
+---
+
+## `/use` — switch the current agent
+
+**Syntax**
+
+```bash
+/use <agent-id>
+```
+
+Changes the active agent. All subsequent plain-text input is sent to the new agent until you switch again. `/switch` is an alias for `/use` and behaves identically.
+
+**Example**
+
+```bash
+/use devops
+```
+
+After this, plain messages go to `devops`:
+
+```bash
+Show disk usage for /var/log and flag anything over 1 GB.
+```
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Agent management" icon="sliders" href="/commands/agent-management">
+    List, create, remove, and inspect agents at runtime.
+  </Card>
+  <Card title="Background loops" icon="rotate" href="/commands/background-loops">
+    Run agents autonomously in the background.
+  </Card>
+</CardGroup>

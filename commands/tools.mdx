@@ -1,0 +1,265 @@
+---
+title: "Tool commands: fetch, exec, write, agent, advise, mem"
+description: "Agents emit tool commands in their responses; the orchestrator executes them and feeds results back. You can also issue these commands directly from the REPL."
+---
+
+Tool commands are how agents interact with the outside world. An agent emits them as plain text in its response — one command per line, starting with `/` — and the orchestrator intercepts, executes, and feeds the results back to the agent as a tool-result block. This re-entry loop continues for up to **6 turns per message**. You can also issue any of these commands directly from the REPL, and the orchestrator handles them the same way.
+
+Commands inside code fences (` ``` ` or `~~~`) are skipped and never executed, so agents can safely illustrate commands in prose.
+
+## Quick reference
+
+| Command | Description |
+|---------|-------------|
+| `/fetch <url>` | Fetch a URL; HTML stripped to readable text |
+| `/exec <shell command>` | Run a shell command; stdout+stderr returned |
+| `/write <path>` | Write a file; content follows until `/endwrite` |
+| `/agent <id> <message>` | Invoke a sub-agent |
+| `/advise <question>` | Consult the configured advisor model |
+| `/mem write <text>` | Append a note to the agent's persistent memory |
+| `/mem read` | Load the agent's memory into context |
+| `/mem show` | Print the raw memory file |
+| `/mem clear` | Delete the agent's memory |
+
+---
+
+## How agents issue tool commands
+
+An agent's response is a stream of text. Any line that starts with a recognized `/command` token (outside a code fence) is parsed as a tool call. The orchestrator executes all tool calls it finds, collects the results, and sends them back to the agent in a `[TOOL RESULTS]` block. The agent then continues its turn with that context. This cycle repeats until the agent stops issuing tool calls or the 6-turn limit is reached.
+
+**Example agent response**
+
+```
+I'll check the current Node.js version and fetch the release notes.
+
+/exec node --version
+/fetch https://nodejs.org/en/blog/release/v22/
+```
+
+The orchestrator runs both commands and returns their output. The agent then synthesizes the results in its next turn.
+
+<Note>
+The total tool-result budget per turn is **32 KB**. Individual `/fetch` results are capped at 16 KB each, and a maximum of 3 `/fetch` calls are executed per turn. Output from `/exec` is capped at 32 KB and truncated with a `[truncated at 32 KB]` notice if exceeded.
+</Note>
+
+---
+
+## `/fetch` — fetch a URL
+
+**Syntax**
+
+```bash
+/fetch <url>
+```
+
+Fetches the URL using libcurl and strips HTML to readable text (tags removed, script and style blocks discarded, entities decoded). Returns the text content or an `ERR: ...` string on failure.
+
+**Limits and caveats**
+
+- URL must begin with `http://` or `https://`
+- Response body is capped at 512 KB before stripping; stripped text is capped at 16 KB per result
+- Maximum 3 `/fetch` calls per turn; additional calls are skipped with a `SKIPPED` notice
+- Private, loopback, link-local, and cloud-metadata addresses are blocked (SSRF guard)
+- Follows up to 10 redirects; redirects are re-validated against the block list
+
+**Example**
+
+```bash
+/fetch https://docs.example.com/api/reference
+```
+
+---
+
+## `/exec` — run a shell command
+
+**Syntax**
+
+```bash
+/exec <shell command>
+```
+
+Runs `<shell command>` via `popen`, capturing stdout and stderr together. Returns the combined output, or `ERR: ...` on failure. A non-zero exit status is appended as `[exit N]`.
+
+**Limits and caveats**
+
+- Output is capped at **32 KB**; excess is truncated with `... [truncated at 32 KB]`
+- Commands matching destructive patterns (`rm`, `sudo`, shell redirects, pipes, `git reset --hard`, etc.) require confirmation via the TUI prompt before executing
+- Commands are not sandboxed — they run with your user's full permissions
+
+**Example**
+
+```bash
+/exec git log --oneline -20
+```
+
+<Warning>
+`/exec` is **not sandboxed**. An agent can run any shell command your user account is permitted to run, including destructive ones. Index prompts for confirmation on commands that match known-dangerous patterns, but novel destructive commands may not be caught. Review agent constitutions and capabilities before granting `/exec` access, especially in background loops.
+</Warning>
+
+---
+
+## `/write` — write a file
+
+**Syntax**
+
+```bash
+/write <path>
+<file content>
+/endwrite
+```
+
+Writes a file at `<path>` relative to the current working directory. Parent directories are created automatically. If the file already exists, Index backs it up to `<path>.bak` before overwriting.
+
+The write is verified by reading the file back after writing. If the byte count does not match, an `ERR: write verification failed` message is returned instead of `OK`.
+
+**Limits and caveats**
+
+- Paths must remain within the current working directory; attempts to escape via `../` or absolute paths outside the project root are rejected
+- Existing files are always backed up to `<path>.bak` before overwrite
+- Every `/write` requires confirmation via the TUI prompt
+- If the model's response is cut off before `/endwrite` (truncation mid-generation), the orchestrator requests a continuation before writing; if recovery fails, the file is not written
+
+**Example (as emitted by an agent)**
+
+```
+/write src/config.json
+{
+  "host": "localhost",
+  "port": 9077
+}
+/endwrite
+```
+
+---
+
+## `/agent` — invoke a sub-agent
+
+**Syntax**
+
+```bash
+/agent <agent-id> <message>
+```
+
+Dispatches `<message>` to a named sub-agent and returns its response as a tool result. The calling agent can use the sub-agent's output to continue its own work. Delegation is depth-limited: `index` → agent → sub-agent (depth 2 maximum). Deeper nesting is refused.
+
+**Limits and caveats**
+
+- The sub-agent runs its own full agentic dispatch loop (including its own tool calls, up to its own 6-turn limit)
+- If the sub-agent returns an `ERR:` response, an `UPSTREAM FAILED` notice is appended instructing the caller not to retry the same call
+- A dedup cache is shared across the delegation chain; identical tool calls within the same top-level request are short-circuited to cached results
+
+**Example**
+
+```bash
+/agent research Summarize the key findings from https://arxiv.org/abs/2301.00001
+```
+
+---
+
+## `/advise` — consult the advisor model
+
+**Syntax**
+
+```bash
+/advise <question>
+```
+
+Fires a one-shot, history-less API call against the `advisor_model` configured in the calling agent's constitution. The advisor sees **only** the text after `/advise` — no prior conversation history is included. The response is returned as a tool result and the calling agent continues its turn.
+
+**Limits and caveats**
+
+- Only available when `advisor_model` is set in the agent's constitution
+- The advisor call is capped at **2 per turn**; a third desired consult is rejected by the system prompt
+- Advisor tokens are billed to the **caller agent's** cost ledger at the advisor model's rate; visible in `/tokens`
+- Routing follows model-string prefixes: an `ollama/` executor can pair with a `claude-*` advisor
+
+**Example (as emitted by an agent)**
+
+```
+/advise Should I weight the 2023 survey data over the 2022 meta-analysis given the sample size discrepancy? The 2023 study has n=120 vs n=4200 for the meta-analysis, but the meta-analysis pools heterogeneous populations.
+```
+
+---
+
+## `/mem` — persistent agent memory
+
+Memory is stored per-agent at `~/.index/memory/<agent-id>.md`. Notes are appended with a timestamp. The file is readable across sessions, so memory persists between restarts.
+
+### `/mem write`
+
+**Syntax**
+
+```bash
+/mem write <text>
+```
+
+Appends a timestamped note to the agent's memory file. Creates the file if it does not exist.
+
+```bash
+/mem write User prefers TypeScript strict mode; always enable noImplicitAny.
+```
+
+### `/mem read`
+
+**Syntax**
+
+```bash
+/mem read
+```
+
+Loads the agent's memory file into context as a tool result. Use this to recall notes from a previous session.
+
+```bash
+/mem read
+```
+
+### `/mem show`
+
+**Syntax**
+
+```bash
+/mem show
+```
+
+Prints the raw memory file contents. Equivalent to `/mem read` in behavior — both return the file's text.
+
+```bash
+/mem show
+```
+
+### `/mem clear`
+
+**Syntax**
+
+```bash
+/mem clear
+```
+
+Deletes the agent's memory file entirely. This is irreversible.
+
+```bash
+/mem clear
+```
+
+<Note>
+`/mem` operates on **per-agent** memory. There is also a pipeline-scoped shared scratchpad (`/mem shared write`, `/mem shared read`, `/mem shared clear`) that all agents can read and write. Use the shared scratchpad when agents need to pass notes to each other across delegation boundaries.
+</Note>
+
+---
+
+## Dedup cache behavior
+
+Within a single top-level user request, the orchestrator maintains a dedup cache keyed by `(command, args[, content-hash])`. If an agent (or any sub-agent in the delegation chain) issues the same command with the same arguments a second time, the orchestrator replays the cached result instead of re-executing. This prevents redundant API calls and shell commands when multiple agents are working on overlapping subtasks.
+
+The cache is cleared between independent top-level user requests.
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Background loops" icon="rotate" href="/commands/background-loops">
+    Run agents with tool access autonomously in the background.
+  </Card>
+  <Card title="Agent management" icon="sliders" href="/commands/agent-management">
+    Configure which agents have which tool capabilities.
+  </Card>
+</CardGroup>

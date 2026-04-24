@@ -1,0 +1,152 @@
+---
+title: "Install Index: Homebrew on macOS or build from source"
+description: "Install Index via Homebrew on macOS or build from source with CMake. Set your Anthropic API key, run index --init, and launch the TUI."
+---
+
+Index ships as a single native binary with no runtime dependencies beyond what your system already provides. On macOS the fastest path is Homebrew; on Linux or if you want a custom build, CMake gets you there in three commands. Either way, the setup process ends with `index --init` writing your config directory and example agents to `~/.index/`.
+
+<Note>
+Index is an experimental project. Agent constitutions and orchestration methods are subject to change. The `/exec` command is currently un-sandboxed — commands issued by agents run directly in your shell without isolation. Use it with care.
+</Note>
+
+## System requirements
+
+Before installing, confirm your system meets these requirements:
+
+- **C++20 compiler** — Clang 13+ or GCC 11+ (build from source only)
+- **CMake 3.20+** (build from source only)
+- **OpenSSL 1.1+** — for TLS connections to the Anthropic API
+- **libcurl** — for safe HTTP fetching without shell injection
+- **libedit or GNU readline** — optional but recommended for line editing in the TUI
+
+On macOS, Xcode Command Line Tools provides the compiler and CMake is available via Homebrew. OpenSSL and libcurl are available through Homebrew as well. On Ubuntu/Debian: `apt install libssl-dev libcurl4-openssl-dev libedit-dev`.
+
+## Install Index
+
+<Tabs>
+  <Tab title="Homebrew (macOS)">
+    Homebrew is the recommended installation method on macOS. It installs a pre-built binary and manages updates.
+
+    <Steps>
+      <Step title="Tap the repository">
+        Add the Index tap to Homebrew:
+
+        ```bash
+        brew tap tylerreckart/tap
+        ```
+      </Step>
+      <Step title="Install Index">
+        Install the `index` formula:
+
+        ```bash
+        brew install index
+        ```
+
+        Homebrew installs the `index` binary to your PATH. No further build steps are needed.
+      </Step>
+      <Step title="Verify the installation">
+        Confirm the binary is available:
+
+        ```bash
+        index --help
+        ```
+
+        You should see the list of available flags: `--init`, `--send`, `--serve`, `--gen-token`, and `--port`.
+      </Step>
+    </Steps>
+  </Tab>
+  <Tab title="Build from source">
+    Building from source works on macOS and Linux and gives you a Release-optimized binary with LTO enabled where the toolchain supports it.
+
+    <Steps>
+      <Step title="Clone the repository">
+        ```bash
+        git clone https://github.com/tylerreckart/index.git
+        cd index
+        ```
+      </Step>
+      <Step title="Install dependencies">
+        <CodeGroup>
+
+        ```bash macOS (Homebrew)
+        brew install cmake openssl curl libedit
+        ```
+
+        ```bash Ubuntu / Debian
+        apt install cmake libssl-dev libcurl4-openssl-dev libedit-dev
+        ```
+
+        </CodeGroup>
+      </Step>
+      <Step title="Configure the build">
+        Run CMake to configure a Release build:
+
+        ```bash
+        cmake -B build -DCMAKE_BUILD_TYPE=Release
+        ```
+
+        CMake detects OpenSSL, libcurl, and libedit automatically. If libedit is not found it falls back to GNU readline; if neither is found, the build continues with raw `getline` (no line editing).
+      </Step>
+      <Step title="Compile">
+        ```bash
+        cmake --build build
+        ```
+
+        The compiled binary lands at `build/index`.
+      </Step>
+      <Step title="Install to your PATH">
+        ```bash
+        sudo cmake --install build
+        ```
+
+        This installs the `index` binary to `/usr/local/bin` (or the CMake install prefix) and copies the bundled agent JSON files to `share/index/agents/`.
+      </Step>
+      <Step title="Verify the installation">
+        ```bash
+        index --help
+        ```
+      </Step>
+    </Steps>
+  </Tab>
+</Tabs>
+
+## Set your API key
+
+Index uses the Anthropic API by default. Export your key before running any Index command:
+
+```bash
+export ANTHROPIC_API_KEY="sk-ant-..."
+```
+
+Add this line to your shell profile (`~/.zshrc`, `~/.bashrc`, or equivalent) to persist it across sessions. If the key is missing, Index will exit with an error when it tries to reach the API.
+
+## Initialize your config directory
+
+Run `--init` once after installation. It creates `~/.index/`, generates an auth token for server mode, and writes a set of example agent constitution files:
+
+```bash
+index --init
+```
+
+You should see output similar to:
+
+```
+Initialized ~/.index/
+Auth token (save this): <token>
+Tokens stored (hashed) in: /Users/you/.index/auth_tokens
+
+Example agents created in /Users/you/.index/agents/
+  reviewer.json   — code review (ultra)
+  research.json   — research analyst (haiku + opus advisor)
+  devops.json     — infrastructure (full)
+  writer.json     — essays, docs, READMEs, creative writing
+  planner.json    — task decomposition, phased execution plans
+  backend.json    — APIs, data modeling, distributed systems
+  frontend.json   — components, state, accessibility, performance
+  marketer.json   — strategy, positioning, campaign concepts
+  social.json     — platform-native content, growth, engagement
+```
+
+Save the auth token printed during init — it is used to authenticate TCP clients in [server mode](/configuration/server-mode). You can generate additional tokens later with `index --gen-token`.
+
+The agent JSON files in `~/.index/agents/` define each specialist's model, personality, and behavioral rules. Edit them or add your own before launching the TUI. See [Agent constitution](/agents/constitution) for the full format reference.

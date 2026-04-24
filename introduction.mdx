@@ -1,0 +1,56 @@
+---
+title: "Index: terminal-native multi-agent orchestration runtime"
+description: "Index routes tasks to specialized AI agents, pairs cheap executors with smarter advisors, and runs everything from a full-screen TUI built for the terminal."
+---
+
+Index is a lean agent orchestration runtime and TUI for the terminal. It lets you build a team of specialized AI agents — each with its own model, personality, and behavioral rules — and route work to the right agent for the job. The master `index` agent coordinates everything, delegating to specialists and synthesizing results.
+
+<CardGroup cols={2}>
+  <Card title="Installation" icon="download" href="/installation">
+    Install via Homebrew or build from source. Set up your API key and initialize your config.
+  </Card>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Launch the TUI, send your first message, and explore the command queue in minutes.
+  </Card>
+  <Card title="Agents" icon="robot" href="/agents/overview">
+    Understand how agents work, how to create custom ones, and how delegation chains operate.
+  </Card>
+  <Card title="Commands" icon="terminal" href="/commands/conversation">
+    Explore every built-in command: conversation, agent management, background loops, and tools.
+  </Card>
+</CardGroup>
+
+## What makes Index different
+
+Index is built around a few core ideas that make multi-agent workflows practical in a terminal:
+
+**Token efficiency first.** Match the model to the task. Use a cheap, fast executor for bulk work and reserve a smarter advisor model only for the turns that actually require it. The [advisor model pattern](/agents/advisor-model) keeps costs predictable.
+
+**A TUI you can actually use.** Index runs a full-screen terminal UI with a persistent header, scrollable output, and a command queue. You can type your next message while an agent is still working — the queue holds it until the agent is ready.
+
+**Depth-limited delegation.** The master agent can delegate to specialists, which can delegate further — but the chain is capped at depth 2. This keeps orchestration predictable and prevents runaway loops.
+
+**Background loops.** Run an agent repeatedly in the background on a long-running task. Suspend, resume, inject new prompts, or tail the live output — all without blocking the REPL.
+
+<Note>
+Index is an experimental project. Agent constitutions and orchestration methods are subject to change. The `/exec` command is currently un-sandboxed — use it with care.
+</Note>
+
+## How it works
+
+When you send a message, the orchestrator routes it to the current agent. The agent calls the model API and streams the response. If the response contains tool commands like `/fetch`, `/exec`, or `/agent`, the orchestrator executes them and feeds results back — up to 6 re-entry turns per message. The final synthesized response appears in the scrollback.
+
+<Steps>
+  <Step title="Install Index">
+    Install via Homebrew on macOS or build from source. See [Installation](/installation).
+  </Step>
+  <Step title="Set your API key">
+    Export `ANTHROPIC_API_KEY` (and optionally `OLLAMA_HOST` for local models).
+  </Step>
+  <Step title="Initialize">
+    Run `index --init` to create your config directory, generate an auth token, and write example agent files to `~/.index/agents/`.
+  </Step>
+  <Step title="Launch the TUI">
+    Run `index` to open the full-screen interface and start working with your agents.
+  </Step>
+</Steps>

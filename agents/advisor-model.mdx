@@ -1,0 +1,155 @@
+---
+title: "Advisor model: cheap executor plus smarter advisor"
+description: "Pair a fast executor with a more capable advisor model. The executor calls /advise for hard judgment calls only — keeping costs low for routine turns."
+---
+
+The advisor model pattern splits work between two models: a cheap, fast executor that handles bulk processing and a smarter advisor that answers specific hard questions on demand. The executor calls the advisor with `/advise <question>` mid-generation — the orchestrator fires a single one-shot API call to the advisor, returns the reply as a tool result, and the executor continues its turn. The advisor only burns tokens when a decision actually requires it.
+
+<Warning>
+  The advisor feature is in beta (`advisor-tool-2026-03-01`). The interface and behavior may change between releases. Use it with care in production workflows.
+</Warning>
+
+## When to use the advisor pattern
+
+The pattern is most effective when:
+
+- **Bulk work is cheap.** The executor handles many turns of fetching, reading, or generating content where intelligence matters less than throughput. A local Ollama model or Haiku handles 90% of the turns at near-zero cost.
+- **A small number of turns require real reasoning.** Architectural tradeoffs, adjudicating conflicting sources, multi-step planning decisions — the turns where a smarter model changes the answer.
+- **You want a predictable cost ceiling.** Each turn is capped at two advisor calls. The executor cannot escalate every turn; it must handle most work directly.
+
+The canonical configuration is `claude-haiku-4-5` as executor with `claude-opus-4-7` as advisor — the same setup used by the built-in `research` agent. The local variant uses an Ollama executor paired with a cloud advisor: bulk tokens stay on your machine and hit the cloud meter only for hard reasoning.
+
+## Configuration
+
+Set `advisor_model` in the agent's constitution file:
+
+<CodeGroup>
+
+```json Cloud executor + cloud advisor
+{
+  "name": "research",
+  "model": "claude-haiku-4-5",
+  "advisor_model": "claude-opus-4-7",
+  "max_tokens": 2048,
+  "temperature": 0.5
+}
+```
+
+```json Local executor + cloud advisor
+{
+  "name": "executor",
+  "model": "ollama/qwen2.5-coder:14b",
+  "advisor_model": "claude-opus-4-7",
+  "max_tokens": 4096,
+  "temperature": 0.3
+}
+```
+
+</CodeGroup>
+
+When `advisor_model` is set, the system prompt gains an `ADVISOR:` section describing the `/advise` command and when to use it. The executor model sees this as just another tool command — identical in form to `/fetch` or `/agent`.
+
+## How `/advise` works
+
+<Steps>
+  <Step title="Executor starts its turn">
+    The executor model receives the user's message plus the full `ADVISOR:` section in its system prompt. It begins generating a response, using `/fetch`, `/exec`, or other tools as needed to gather information.
+  </Step>
+  <Step title="Executor emits /advise">
+    When the executor reaches a decision point it cannot resolve confidently, it emits the `/advise` command on its own line with a self-contained question:
+
+    ```
+    /advise I'm comparing two approaches for caching API responses: 
+    in-memory LRU vs Redis. The service runs 4 replicas. Memory 
+    budget per replica is 512MB. TTL requirements: 5-minute freshness. 
+    Expected cache hit rate: ~60%. Which approach and why?
+    ```
+
+    The question must be self-contained — the advisor sees only this text, nothing from prior conversation history.
+  </Step>
+  <Step title="Orchestrator fires the advisor call">
+    The orchestrator calls `make_advisor_invoker()`, which constructs a one-shot, history-less API call against the `advisor_model` configured in the executor's constitution. The advisor's response is returned to the executor as a `[TOOL RESULTS]` block.
+  </Step>
+  <Step title="Executor continues with advisor guidance">
+    The executor reads the advisor's reply and incorporates it into its final answer. The advisor's reasoning becomes part of the executor's output without the user needing to interact with the advisor directly.
+  </Step>
+  <Step title="Turn completes">
+    The executor finishes its response normally. The advisor interaction is transparent to the user — it appears as part of the standard tool-call loop.
+  </Step>
+</Steps>
+
+## What the advisor sees
+
+The advisor receives only the text written after `/advise`. No conversation history leaks in. This is intentional: it forces the executor to write self-contained questions (state the decision, the constraints, the options), keeps advisor calls cheap and predictable, and prevents the advisor from being influenced by irrelevant context.
+
+```
+# What the advisor sees (only this)
+I'm comparing Webpack and Vite for a new team project. 
+Webpack is mature with the broadest plugin ecosystem; 
+Vite is significantly faster in the dev loop but its production 
+story is newer. Assume a team of six that values long-term 
+stability over dev-loop speed. Which should they pick?
+
+# What the advisor does NOT see
+- Prior conversation history
+- The original user message
+- Previous tool results
+- The executor's system prompt
+```
+
+## The 2-call-per-turn cap
+
+The orchestrator limits each executor turn to **two `/advise` calls**. This cap is enforced in the system prompt and in the advisor invoker:
+
+> Budget: at most 2 consults per turn. A third wanted consult means the task is under-scoped — deliver what you have and flag the open question instead.
+
+If the executor reaches the cap and still has open questions, it must deliver a partial answer and explicitly flag what remains unresolved. This is a feature: a task that requires three advisor calls per turn is a task that needs to be decomposed (send it to the `planner` agent first).
+
+## Token billing
+
+Advisor tokens are charged to the **caller's ledger**, not to a separate advisor account. The cost is calculated using the advisor model's own pricing — not the executor's pricing. `/tokens` shows exactly which agent drove which advisor spend, even across providers.
+
+For example, if `research` (a Haiku executor) calls its Opus advisor twice in one turn, both Opus calls appear in `research`'s token count under the Opus pricing tier. This makes cost attribution exact and auditable.
+
+## Cross-provider routing
+
+The executor and advisor can be on different providers. Routing is by model-string prefix — `ollama/*` goes to the local Ollama server, everything else goes to Anthropic. The orchestrator's `make_advisor_invoker()` resolves the advisor's endpoint independently from the executor's endpoint:
+
+```cpp
+// include/orchestrator.h (private)
+AdvisorInvoker make_advisor_invoker(const std::string& caller_id);
+```
+
+This means a local `ollama/gemma4:latest` executor can call a cloud `claude-opus-4-7` advisor. Bulk tokens stay on your machine; only the hard-reasoning turns hit the cloud API meter.
+
+<Tip>
+  The local executor + cloud advisor combination is the most cost-effective configuration for research-heavy workflows. Set `OLLAMA_HOST` before launching Index to point at a non-default Ollama server.
+</Tip>
+
+## When not to use `/advise`
+
+The executor's system prompt includes explicit guidance on what does not warrant an advisor call:
+
+- Single-fact lookups resolvable via `/fetch`
+- Formatting and style choices
+- Anything a primary source can resolve directly
+- Decisions the executor can already make with high confidence
+
+The pattern is for genuine judgment calls — situations where two reasonable paths exist and picking the wrong one has meaningful consequences. Using `/advise` for routine decisions wastes tokens and slows the turn.
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Constitution format" icon="file-code" href="/agents/constitution">
+    Full reference for the `advisor_model` field and all other constitution fields.
+  </Card>
+  <Card title="Built-in agents" icon="robot" href="/agents/built-in-agents">
+    See how the `research` agent uses Haiku + Opus in practice.
+  </Card>
+  <Card title="Model providers" icon="server" href="/configuration/model-providers">
+    Configure Ollama for local execution and cross-provider advisor routing.
+  </Card>
+  <Card title="Commands: tools" icon="terminal" href="/commands/tools">
+    Full reference for `/advise` and all other tool commands available to agents.
+  </Card>
+</CardGroup>

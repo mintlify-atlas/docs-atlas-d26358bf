@@ -1,0 +1,239 @@
+---
+title: "Run agents autonomously with background loops in Index"
+description: "Start a loop with a seed prompt, monitor progress with /log or /watch, steer it with /inject, and stop it with /kill — all without blocking the REPL."
+---
+
+Background loops let you run an agent repeatedly and autonomously without tying up your terminal. You start a loop with a seed prompt, and the agent keeps working — fetching URLs, running shell commands, invoking sub-agents — until it goes idle or hits the iteration ceiling. All output is buffered silently; you pull it on demand with `/log` or tail it live with `/watch`. This makes loops useful for long-running research, continuous monitoring, or multi-step builds where you want to check in rather than watch every turn.
+
+## Quick reference
+
+| Command | Description |
+|---------|-------------|
+| `/loop <agent> <prompt>` | Start an agent in a background loop |
+| `/loops` | List all running and suspended loops |
+| `/log <id> [N]` | Show buffered output (last N entries) |
+| `/watch <id>` | Tail loop output live; press Enter to detach |
+| `/kill <id>` | Stop a loop |
+| `/suspend <id>` | Pause a loop before the next iteration |
+| `/resume <id>` | Resume a paused loop |
+| `/inject <id> <msg>` | Send a message into a running loop |
+
+---
+
+## Loop lifecycle
+
+A loop runs until one of the following conditions is met:
+
+- **Idle detection** — the agent completes two consecutive turns with no tool calls (`/fetch`, `/exec`, `/write`, `/agent`, etc.). This signals the agent has finished its work and is no longer making progress.
+- **Iteration ceiling** — the loop reaches 20 iterations regardless of tool-call activity.
+- **User termination** — you issue `/kill <id>`.
+- **Fatal error** — the API client exhausts its retry budget and returns a hard failure.
+
+When a loop stops for any reason other than `/kill`, a completion or failure banner is pushed into the main REPL output so you are notified even if you are not watching.
+
+---
+
+## `/loop` — start a background loop
+
+**Syntax**
+
+```bash
+/loop <agent-id> <prompt>
+```
+
+Spawns the agent in a dedicated background thread and returns a loop ID (e.g. `loop-0`, `loop-1`). The agent begins processing `<prompt>` immediately. You can start multiple loops against different agents simultaneously.
+
+**Example**
+
+```bash
+/loop research "Monitor Hacker News for posts about distributed systems and summarize each one to research-log.md"
+```
+
+---
+
+## `/loops` — list active loops
+
+**Syntax**
+
+```bash
+/loops
+```
+
+Prints a table of all loops, including their IDs, agent IDs, current state (Running / Suspended / Stopped), and iteration count.
+
+---
+
+## `/log` — read buffered output
+
+**Syntax**
+
+```bash
+/log <loop-id> [N]
+```
+
+Prints the buffered output for the loop. Pass an optional integer `N` to see only the last `N` log entries. Omit `N` to see all buffered output.
+
+**Examples**
+
+```bash
+# Show all buffered output
+/log loop-0
+
+# Show the last 5 entries
+/log loop-0 5
+```
+
+---
+
+## `/watch` — tail output live
+
+**Syntax**
+
+```bash
+/watch <loop-id>
+```
+
+Streams new output from the loop as it arrives. Press **Enter** to detach and return to the REPL. The loop continues running in the background when you detach.
+
+**Example**
+
+```bash
+/watch loop-0
+```
+
+---
+
+## `/kill` — stop a loop
+
+**Syntax**
+
+```bash
+/kill <loop-id>
+```
+
+Signals the loop thread to stop and waits for it to exit. The loop's buffered output remains available via `/log` until the loop is reaped.
+
+**Example**
+
+```bash
+/kill loop-0
+```
+
+---
+
+## `/suspend` — pause a loop
+
+**Syntax**
+
+```bash
+/suspend <loop-id>
+```
+
+Pauses the loop before the start of its next iteration. The current iteration completes before the pause takes effect. Use `/resume` to continue.
+
+**Example**
+
+```bash
+/suspend loop-1
+```
+
+---
+
+## `/resume` — resume a paused loop
+
+**Syntax**
+
+```bash
+/resume <loop-id>
+```
+
+Wakes a suspended loop and allows it to continue from where it paused.
+
+**Example**
+
+```bash
+/resume loop-1
+```
+
+---
+
+## `/inject` — send a message into a running loop
+
+**Syntax**
+
+```bash
+/inject <loop-id> <message>
+```
+
+Queues `<message>` as the prompt for the loop's next iteration. The current iteration runs to completion first, then the agent receives your injected message before starting the next turn.
+
+**Example**
+
+```bash
+/inject loop-0 "Focus only on posts from the last 24 hours."
+```
+
+---
+
+## Typical loop workflow
+
+<Steps>
+  <Step title="Start the loop">
+    Launch an agent against a long-running task.
+
+    ```bash
+    /loop devops "Watch the build logs at /tmp/build.log and report any ERRORs or WARNINGs to devops-report.md"
+    ```
+
+    Index returns a loop ID, e.g. `loop-0`.
+  </Step>
+  <Step title="Check what is running">
+    Confirm the loop is active.
+
+    ```bash
+    /loops
+    ```
+  </Step>
+  <Step title="Tail or sample output">
+    Watch the output live, or pull a snapshot.
+
+    ```bash
+    # Live tail (Enter to detach)
+    /watch loop-0
+
+    # Or pull the last 10 entries
+    /log loop-0 10
+    ```
+  </Step>
+  <Step title="Steer the loop if needed">
+    Redirect the agent's focus mid-run.
+
+    ```bash
+    /inject loop-0 "Also check for FATAL entries and include the surrounding 5 lines."
+    ```
+  </Step>
+  <Step title="Stop when done">
+    Kill the loop or let it idle-stop naturally.
+
+    ```bash
+    /kill loop-0
+    ```
+  </Step>
+</Steps>
+
+---
+
+<Warning>
+`/exec` commands issued by agents inside loops run **without sandboxing**. A loop agent can execute arbitrary shell commands on your machine. Only start loops with agents whose constitutions and goals you trust, and review their capabilities before launching long-running autonomous tasks.
+</Warning>
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Agent management" icon="sliders" href="/commands/agent-management">
+    Create, remove, and inspect agents.
+  </Card>
+  <Card title="Tool commands" icon="wrench" href="/commands/tools">
+    The tool commands agents use inside loops.
+  </Card>
+</CardGroup>

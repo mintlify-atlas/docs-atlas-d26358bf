@@ -1,0 +1,115 @@
+---
+title: "Persist agent notes with memory and shared scratchpad"
+description: "Per-agent memory files survive session restarts. A shared scratchpad lets any agent read what another wrote. Manage both with /mem commands."
+---
+
+Agent memory gives each agent a persistent Markdown file it can write to and read from across sessions. Unlike conversation history — which resets when you run `/reset` and doesn't survive a restart — memory files live on disk and are available any time you load the agent again. A shared scratchpad extends this to the whole agent roster: one file that any agent can read or write, making it straightforward to pass findings from one agent to another without wiring up explicit `/agent` calls.
+
+## Per-agent memory
+
+Each agent has its own memory file at:
+
+```
+~/.index/memory/<agent-id>.md
+```
+
+The file is plain Markdown. Every `/mem write` call appends a timestamped note, so the file accumulates a log of everything the agent has chosen to remember.
+
+### Memory commands
+
+| Command | Description |
+|---|---|
+| `/mem write <text>` | Append a timestamped note to the agent's memory file. |
+| `/mem read` | Load the agent's memory file into the current context. |
+| `/mem show` | Print the raw content of the memory file to the TUI. |
+| `/mem clear` | Delete the agent's memory file. |
+
+Agents issue these commands in their responses just like `/fetch` or `/exec`. You can also enter them directly at the prompt when you are working interactively.
+
+## Shared scratchpad
+
+The shared scratchpad is a single file visible to every agent:
+
+```
+~/.index/memory/shared.md
+```
+
+Use it when you want one agent to leave findings for another without having to route a message through `/agent`.
+
+| Command | Description |
+|---|---|
+| `/mem shared write <text>` | Append a timestamped note to the shared scratchpad. |
+| `/mem shared read` | Load the shared scratchpad into the current context. |
+| `/mem shared clear` | Delete the shared scratchpad. |
+
+## When to use memory vs conversation history
+
+| Situation | Recommendation |
+|---|---|
+| Notes that should survive a session restart | Memory |
+| Findings one agent needs to share with another | Shared scratchpad |
+| Short-lived context within a single session | Conversation history |
+| Reference material an agent should re-read each session | Memory + `/mem read` at the start |
+
+Conversation history grows with every turn and contributes to token costs. Memory is loaded on demand, so an agent can keep a rich log without paying to re-send it on every request.
+
+## Example: research-to-devops pipeline
+
+The following workflow shows a `research` agent writing findings to the shared scratchpad and a `devops` agent reading them to produce an implementation plan.
+
+<Steps>
+  <Step title="Ask the research agent to investigate and save findings">
+    Send a message to the `research` agent:
+
+    ```
+    /send research Summarise the performance characteristics of io_uring vs epoll for a high-throughput TCP server, then write your findings to shared memory.
+    ```
+
+    The agent fetches sources, synthesises findings, and ends its response with:
+
+    ```
+    /mem shared write ## io_uring vs epoll findings
+    io_uring batches syscalls…
+    ```
+  </Step>
+  <Step title="Verify the scratchpad contents">
+    Switch to any agent and inspect the scratchpad:
+
+    ```
+    /mem shared read
+    ```
+
+    The content appears in the TUI so you can review it before passing it on.
+  </Step>
+  <Step title="Ask the devops agent to act on the findings">
+    Send a message to the `devops` agent:
+
+    ```
+    /send devops Read the shared memory and produce an implementation plan for migrating our server's I/O layer based on those findings.
+    ```
+
+    The `devops` agent issues `/mem shared read` to load the research, then produces its plan. No token cost for re-running the research.
+  </Step>
+  <Step title="Clear the scratchpad when done">
+    Once the pipeline is complete and you no longer need the intermediate findings:
+
+    ```
+    /mem shared clear
+    ```
+  </Step>
+</Steps>
+
+<Tip>
+  Agent memory is also useful for storing agent-specific preferences or constraints that you want to persist across sessions — for example, a `devops` agent that always checks a specific registry URL, or a `writer` agent that remembers your preferred citation style.
+</Tip>
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Tools reference" icon="wrench" href="/commands/tools">
+    Full list of commands agents can issue, including /mem, /fetch, /exec, and /write.
+  </Card>
+  <Card title="Agent constitution" icon="file-code" href="/agents/constitution">
+    Define capabilities, brevity, model, and other per-agent settings.
+  </Card>
+</CardGroup>

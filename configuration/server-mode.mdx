@@ -1,0 +1,99 @@
+---
+title: "Index server mode: TCP access and one-shot queries"
+description: "Start Index with --serve to accept TCP connections. Clients authenticate with a hashed token and dispatch agent queries over a simple line protocol."
+---
+
+Server mode turns Index into a persistent TCP listener. Once running, any client that can open a TCP connection can authenticate with a token and dispatch messages to any loaded agent — useful for scripting, CI pipelines, or integrating Index into other tooling. The same auth tokens and agent roster you use interactively are available to remote clients.
+
+## Starting server mode
+
+```bash
+index --serve --port 9077
+```
+
+The `--port` flag is optional. If omitted, Index listens on port 9077.
+
+<Steps>
+  <Step title="Generate an auth token">
+    If you have not already initialised Index, run:
+
+    ```bash
+    index --init
+    ```
+
+    This creates `~/.index/`, writes example agent files, and generates your first auth token. To generate an additional token at any time:
+
+    ```bash
+    index --gen-token
+    ```
+
+    Both commands output the plaintext token once. Copy it — Index never stores the plaintext, only a SHA-256 hash.
+  </Step>
+  <Step title="Start the server">
+    ```bash
+    index --serve --port 9077
+    ```
+
+    Index loads your agents and begins accepting connections. The TUI is not shown in server mode.
+  </Step>
+  <Step title="Connect and authenticate">
+    Open a TCP connection to the server and send the `AUTH` command with your token:
+
+    ```bash
+    AUTH <your-token>
+    ```
+
+    A successful authentication returns `OK`. An invalid token returns `ERR`.
+  </Step>
+  <Step title="Send a message to an agent">
+    After authenticating, dispatch a message using the `AGENT … MSG …` command on a single line:
+
+    ```bash
+    AGENT research MSG summarise the latest changes to the V8 engine
+    ```
+
+    Index routes the message to the named agent, runs any tool calls up to 6 turns, and returns the agent's final response over the same connection.
+  </Step>
+</Steps>
+
+## Line protocol reference
+
+The protocol is newline-delimited plain text. All commands must be on a single line followed by `\n`.
+
+| Command | Direction | Description |
+|---|---|---|
+| `AUTH <token>` | client → server | Authenticate. Required before any other command. |
+| `AGENT <id> MSG <text>` | client → server | Send `<text>` to the agent named `<id>`. |
+| `OK` | server → client | Command accepted. |
+| `ERR` | server → client | Command rejected (bad token, unknown agent, etc.). |
+
+## One-shot mode
+
+For a single non-interactive query you can use one-shot mode without running the server at all:
+
+```bash
+index --send <agent> <message>
+```
+
+Example:
+
+```bash
+index --send reviewer "review: if (arr.length = 0) return;"
+```
+
+Index starts, routes the message to the named agent, prints the response to stdout, and exits. One-shot mode is useful in shell scripts and CI steps where you want a single agent response without keeping a process alive.
+
+<Warning>
+  The TCP server does not add TLS to the listening socket. Auth tokens are sent as plaintext over the connection. Only expose the server port on trusted private networks or localhost. For remote access over untrusted networks, place a TLS-terminating proxy (such as nginx or stunnel) in front of the Index port.
+</Warning>
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Agent management commands" icon="terminal" href="/commands/agent-management">
+    List agents, check status, and change models at runtime.
+  </Card>
+  <Card title="Background loops" icon="rotate-cw" href="/commands/background-loops">
+    Run agents repeatedly in the background and stream their output.
+  </Card>
+</CardGroup>

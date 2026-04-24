@@ -1,0 +1,98 @@
+{
+  "projectType": "cli-tool",
+  "projectName": "Index",
+  "projectDescription": "A lean, terminal-native multi-agent orchestration runtime and TUI that routes tasks across specialized AI agents with token-efficient model pairing.",
+  "theme": "luma",
+  "primaryColor": "#ffffff",
+  "lightColor": null,
+  "darkColor": null,
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "installation",
+              "quickstart"
+            ]
+          },
+          {
+            "group": "Agents",
+            "pages": [
+              "agents/overview",
+              "agents/constitution",
+              "agents/built-in-agents",
+              "agents/advisor-model"
+            ]
+          },
+          {
+            "group": "Commands",
+            "pages": [
+              "commands/conversation",
+              "commands/agent-management",
+              "commands/background-loops",
+              "commands/tools"
+            ]
+          },
+          {
+            "group": "Configuration",
+            "pages": [
+              "configuration/model-providers",
+              "configuration/server-mode",
+              "configuration/memory"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Terminal-native full-screen TUI with persistent header and command queue",
+    "Multi-agent orchestration with depth-limited delegation chains",
+    "Advisor model pattern: pair cheap executors with smarter advisor models",
+    "Background agent loops with suspend/resume/inject controls",
+    "Multi-provider routing: Anthropic Claude and local Ollama models",
+    "Per-agent persistent memory stored at ~/.index/memory/<agent-id>.md",
+    "TCP server mode for remote CLI access with token-based auth",
+    "Plan execution engine: parse planner output and run phases in dependency order",
+    "Context compaction to keep token usage bounded",
+    "Session persistence: save/restore full conversation histories"
+  ],
+  "publicApiSurface": [
+    "index (interactive TUI)",
+    "index --init",
+    "index --serve --port <port>",
+    "index --send <agent> <message>",
+    "index --gen-token",
+    "/send <agent> <msg>",
+    "/ask <query>",
+    "/use <agent>",
+    "/agents",
+    "/status",
+    "/tokens",
+    "/create <id>",
+    "/remove <id>",
+    "/reset [id]",
+    "/model <agent> <model-id>",
+    "/loop <agent> <prompt>",
+    "/loops",
+    "/log <id> [N]",
+    "/watch <id>",
+    "/kill <id>",
+    "/suspend <id>",
+    "/resume <id>",
+    "/inject <id> <msg>",
+    "/fetch <url>",
+    "/exec <shell command>",
+    "/write <path>",
+    "/agent <id> <message>",
+    "/advise <question>",
+    "/mem write <text>",
+    "/mem read",
+    "/mem show",
+    "/mem clear"
+  ]
+}

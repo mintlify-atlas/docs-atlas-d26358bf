@@ -1,0 +1,252 @@
+---
+title: "Manage agents at runtime: create, remove, reset, compact"
+description: "Inspect loaded agents, track token costs, create or remove agents on the fly, clear or compact history, and swap models without restarting Index."
+---
+
+Index loads agents from `~/.index/agents/` at startup, but you can manage them live from the REPL without restarting. The commands below let you inspect what is loaded, check token usage and costs, create or remove agents on the fly, clear or compact conversation history, and hot-swap a model without editing the constitution file.
+
+## Quick reference
+
+| Command | Description |
+|---------|-------------|
+| `/agents` | List all loaded agents |
+| `/status` | System status and per-agent stats |
+| `/tokens` | Full token usage breakdown with costs |
+| `/create <id>` | Create an agent with a default config |
+| `/remove <id>` | Remove a loaded agent |
+| `/reset [id]` | Clear history for the named agent (or current agent if omitted) |
+| `/compact [id]` | Summarize and clear history for an agent (preserves a summary) |
+| `/model <agent> <model-id>` | Change an agent's model at runtime |
+| `/verbose [on\|off]` | Toggle streaming of raw tool command lines |
+| `/plan execute <path>` | Execute a plan file produced by the `planner` agent |
+
+---
+
+## `/agents` — list loaded agents
+
+**Syntax**
+
+```bash
+/agents
+```
+
+Prints a table of every agent currently loaded into the orchestrator, including the `index` master. Each row shows the agent ID, its role, and the model it is using.
+
+**Example**
+
+```bash
+/agents
+```
+
+---
+
+## `/status` — system status and per-agent stats
+
+**Syntax**
+
+```bash
+/status
+```
+
+Shows a per-agent summary of the current session: number of turns, input and output tokens consumed, and the model each agent is running. This is a quick health check — use `/tokens` for a full cost breakdown.
+
+**Example output (abbreviated)**
+
+```
+index      claude-sonnet-4-6       turns: 3   in: 1 240   out: 412
+reviewer   claude-sonnet-4-6       turns: 1   in: 380     out: 88
+research   claude-haiku-4-5        turns: 2   in: 2 010   out: 340
+```
+
+---
+
+## `/tokens` — full token usage with costs
+
+**Syntax**
+
+```bash
+/tokens
+```
+
+Prints a detailed breakdown of every API call made in the session: which agent drove the call, which model was used (including advisor-model calls), input tokens, output tokens, and the dollar cost at that model's rates. Totals are summed at the bottom.
+
+<Note>
+Advisor-model tokens are posted to the **caller agent's** ledger, not a separate entry. If `research` called `/advise` using an `claude-opus-4-7` advisor, that cost appears under `research` with the Opus model pricing. `/tokens` shows the model string so you can see exactly which calls hit the expensive tier.
+</Note>
+
+**Example**
+
+```bash
+/tokens
+```
+
+---
+
+## `/create` — create an agent
+
+**Syntax**
+
+```bash
+/create <id>
+```
+
+Creates a new agent with a minimal default constitution and loads it immediately. The agent is saved to `~/.index/agents/<id>.json`. You can edit the file and reload, or use `/model` to change the model on the fly.
+
+**Example**
+
+```bash
+/create analyst
+```
+
+<Tip>
+After creation, open `~/.index/agents/analyst.json` to set a role, goal, personality, rules, and capabilities. The default config is a blank slate — useful as a starting point but not tuned for any specific task.
+</Tip>
+
+---
+
+## `/remove` — remove an agent
+
+**Syntax**
+
+```bash
+/remove <id>
+```
+
+Unloads the agent from the orchestrator. The constitution file on disk is not deleted.
+
+**Example**
+
+```bash
+/remove analyst
+```
+
+<Note>
+You cannot remove the built-in `index` master agent.
+</Note>
+
+---
+
+## `/reset` — clear conversation history
+
+**Syntax**
+
+```bash
+/reset [id]
+```
+
+Clears the conversation history for the specified agent. If no ID is given, it resets the **current agent**. Resetting does not remove the agent's persistent memory (stored at `~/.index/memory/<agent-id>.md`) — only the in-session message history is cleared.
+
+**Examples**
+
+```bash
+# Clear a specific agent's history
+/reset reviewer
+
+# Clear the current agent's history
+/reset
+```
+
+<Note>
+Session histories are automatically saved and restored between runs (keyed by working directory). `/reset` clears the in-memory state for the current session but does not delete the saved session file. Restart Index in the same directory to restore from the saved session.
+</Note>
+
+---
+
+## `/model` — change an agent's model at runtime
+
+**Syntax**
+
+```bash
+/model <agent-id> <model-id>
+```
+
+Swaps the model for an agent without restarting or editing its constitution file. The change takes effect on the next API call that agent makes. Model routing follows the same prefix rules as constitution files: bare model IDs and `claude-*` strings route to Anthropic; `ollama/<model>` routes to your Ollama server.
+
+**Examples**
+
+```bash
+# Switch reviewer to a faster model
+/model reviewer claude-haiku-4-5
+
+# Point devops at a local Ollama model
+/model devops ollama/qwen2.5-coder:14b
+```
+
+---
+
+## `/compact` — summarize and compress history
+
+**Syntax**
+
+```bash
+/compact [id]
+```
+
+Makes a one-shot summarization call to the agent's own model, condenses the full `history_` into a single summary message, and clears the rest. The summary is held in memory for the session so the agent retains context without the full token overhead. If no ID is given, it compacts the current agent.
+
+**Examples**
+
+```bash
+# Compact the current agent's history
+/compact
+
+# Compact a specific agent
+/compact research
+```
+
+<Note>
+Compaction is useful when an agent's context grows large and starts affecting response quality or hitting token limits. The summary is stored in session memory — it is not written to the persistent memory file at `~/.index/memory/<id>.md`.
+</Note>
+
+---
+
+## `/verbose` — toggle tool command streaming
+
+**Syntax**
+
+```bash
+/verbose [on|off]
+```
+
+By default, Index suppresses raw tool command lines (`/fetch`, `/exec`, `/write`, etc.) from the scrollback and shows only a `N tool calls…` spinner in the status bar. Turning verbose on streams those lines through as the model emits them — useful for debugging agent behavior or understanding exactly what tools are being invoked.
+
+**Examples**
+
+```bash
+/verbose on
+/verbose off
+/verbose      # toggles the current state
+```
+
+---
+
+## `/plan execute` — run a planner-produced plan file
+
+**Syntax**
+
+```bash
+/plan execute <path>
+```
+
+Parses a structured plan file produced by the `planner` agent and executes each phase in dependency order. Prior phase outputs are injected into the task descriptions of dependent phases so each specialist has the context it needs. Progress banners are printed as each phase completes.
+
+**Example**
+
+```bash
+/plan execute plan.md
+```
+
+<Tip>
+Generate a plan with the `planner` agent first: `/send planner "Decompose this task: [your task]"`. The planner writes the plan file with `/write`; then run `/plan execute plan.md` to execute it.
+</Tip>
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Conversation commands" icon="message" href="/commands/conversation">
+    Send messages and switch the active agent.
+  </Card>
+  <Card title="Background loops" icon="rotate" href="/commands/background-loops">
+    Run agents autonomously in the background.
+  </Card>
+</CardGroup>

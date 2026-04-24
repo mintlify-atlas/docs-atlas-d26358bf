@@ -1,0 +1,130 @@
+---
+title: "Connect agents to Anthropic Claude or local Ollama models"
+description: "Index routes each agent by model-string prefix: claude-* goes to Anthropic, ollama/* goes to your local server. Mix providers in one session."
+---
+
+Index routes each agent's requests to a provider based on the `model` field in the agent's constitution. Bare model IDs and anything starting with `claude-` go to Anthropic's API over TLS. Prefix a model name with `ollama/` and Index sends that agent's requests to your local Ollama server instead. Because routing is per-agent, you can mix providers in the same session — cheap local inference for bulk work, cloud models where quality matters.
+
+## Routing rules
+
+| Model string | Provider | Endpoint |
+|---|---|---|
+| `claude-*` (or any bare model id) | Anthropic | `api.anthropic.com` over TLS |
+| `ollama/<model>` | Ollama (OpenAI-compatible) | `$OLLAMA_HOST`, default `http://localhost:11434` |
+
+The match is on the longest prefix first, so a more-specific entry (e.g. `claude-opus`) could override a catch-all if you add custom registry rows. For most users the two built-in entries cover everything.
+
+## Configuring each provider
+
+<Tabs>
+  <Tab title="Anthropic">
+    Anthropic is the default provider. Set your API key before launching Index:
+
+    ```bash
+    export ANTHROPIC_API_KEY="sk-ant-..."
+    index
+    ```
+
+    Any agent whose `model` field does not start with `ollama/` is routed to `api.anthropic.com`. The connection always uses TLS on port 443.
+
+    <Tip>
+      Run `index --init` once after setting your key to generate the config directory, an auth token, and example agent files.
+    </Tip>
+
+    To change an agent's model at runtime without editing its constitution:
+
+    ```bash
+    /model research claude-haiku-4-5
+    ```
+  </Tab>
+  <Tab title="Ollama">
+    Point an agent at a local model by prefixing its ID with `ollama/` in the constitution:
+
+    ```json
+    {
+      "name": "executor",
+      "model": "ollama/qwen2.5-coder:14b",
+      "max_tokens": 4096,
+      "temperature": 0.3
+    }
+    ```
+
+    Index connects to `$OLLAMA_HOST` (defaults to `http://localhost:11434`) using the OpenAI-compatible `/v1/chat/completions` endpoint.
+
+    <Note>
+      `OLLAMA_HOST` accepts several formats. Set it before launching `index`:
+
+      - `http://host:port` — full URL; use `https://` for TLS
+      - `host:port` — assumes `http://`
+      - `host` — assumes port 11434
+      - unset — defaults to `http://localhost:11434`
+
+      ```bash
+      export OLLAMA_HOST=http://gpu-box.local:11434
+      index
+      ```
+    </Note>
+
+    #### Ollama caveats
+
+    - **Tool reliability** — Smaller models (≤14B) follow the `/exec`, `/write`, and `/agent` text conventions less reliably than Claude. Expect occasional missed tool calls, looser brevity adherence, and sloppier synthesis.
+    - **No cache discounts** — The system prompt is re-sent on every turn; there are no prompt-cache savings.
+    - **Token counts** — Usage is read from Ollama's `usage` block when present. Some Ollama builds omit it; those turns will show `in:0 out:0` in `/tokens`.
+  </Tab>
+</Tabs>
+
+## Mixing providers with the advisor pattern
+
+The advisor pattern lets a cheap executor call out to a smarter model for hard reasoning. Because routing is prefix-based, the executor and advisor can be on different providers. The canonical mix is a local executor paired with a cloud advisor:
+
+```json
+{
+  "name": "local-researcher",
+  "role": "research-analyst",
+  "personality": "Meticulous. Prefers primary sources.",
+  "brevity": "lite",
+  "max_tokens": 4096,
+  "temperature": 0.3,
+  "model": "ollama/gemma4:latest",
+  "advisor_model": "claude-opus-4-7",
+  "goal": "Research topics with depth. Synthesize findings.",
+  "rules": [
+    "Note confidence: high, medium, or low.",
+    "Separate what is known from what is inferred.",
+    "Cite sources where possible."
+  ]
+}
+```
+
+The executor runs entirely on your Ollama server — zero API cost for bulk turns. When it issues `/advise <question>`, Index fires a one-shot call against `claude-opus-4-7` and returns the reply as a tool result. Only the hard-reasoning turns hit the cloud meter.
+
+<Tip>
+  The advisor sees only the text after `/advise` — nothing from prior conversation leaks in. The executor must pose self-contained questions, which keeps advisor calls cheap and predictable.
+</Tip>
+
+## Changing a model at runtime
+
+You can switch an agent's model without restarting or editing its constitution:
+
+```bash
+/model <agent-id> <model-id>
+```
+
+For example:
+
+```bash
+/model devops ollama/qwen2.5-coder:14b
+```
+
+The change takes effect on the next message to that agent and persists for the session only. Edit the constitution to make it permanent.
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Agent constitution" icon="file-code" href="/agents/constitution">
+    Full reference for every field in an agent JSON file.
+  </Card>
+  <Card title="Advisor model" icon="brain" href="/agents/advisor-model">
+    How the executor/advisor pattern works and when to use it.
+  </Card>
+</CardGroup>
